@@ -1,0 +1,58 @@
+name: uptime
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Override the URL (used to rehearse a failure)"
+        required: false
+permissions:
+  contents: write   # weekly keepalive commit (GitHub disables scheduled workflows after 60 idle days)
+  issues: write     # open an issue when the site goes down, close it when it recovers
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        id: probe
+        env:
+          TARGET_URL: ${{ github.event.inputs.target_url || 'https://theshaaer.com/' }}
+        run: |
+          set +e
+          ./scripts/check.sh | tee result.txt
+          echo "failed=$([ ${PIPESTATUS[0]} -eq 0 ] && echo 0 || echo 1)" >> "$GITHUB_OUTPUT"
+      - name: Open or close the incident issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED: ${{ steps.probe.outputs.failed }}
+        run: |
+          open=$(gh issue list --state open --label down --json number --jq '.[0].number // empty')
+          if [ "$FAILED" = "1" ]; then
+            body=$(printf 'Detected %s UTC by the scheduled check.\n\n```\n%s\n```\n' "$(date -u +%FT%TZ)" "$(cat result.txt)")
+            if [ -z "$open" ]; then
+              gh label create down --color B60205 --description "site problem" 2>/dev/null || true
+              gh issue create --title "theshaaer.com problem detected" --label down --body "$body"
+            else
+              gh issue comment "$open" --body "$body"
+            fi
+          elif [ -n "$open" ]; then
+            gh issue comment "$open" --body "Recovered at $(date -u +%FT%TZ): $(tail -n1 result.txt)"
+            gh issue close "$open"
+          fi
+      - name: Fail the run when unhealthy
+        if: steps.probe.outputs.failed == '1'
+        run: exit 1
+      - name: Weekly keepalive (repository activity)
+        if: github.event_name == 'schedule' && github.event.schedule == '*/5 * * * *'
+        run: |
+          if [ "$(date -u +%u%H%M)" -lt 10005 ] 2>/dev/null; then :; fi
+          if [ "$(date -u +%u)" = "1" ] && [ "$(date -u +%H)" = "03" ] && [ "$(date -u +%M)" -lt 10 ]; then
+            git config user.name "uptime-keepalive"; git config user.email "uptime-keepalive@users.noreply.github.com"
+            git commit --allow-empty -m "keepalive $(date -u +%F)" && git push
+          fi
