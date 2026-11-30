@@ -22,9 +22,14 @@ jobs:
       - name: Probe
         id: probe
         env:
-          TARGET_URL: ${{ github.event.inputs.target_url || 'https://theshaaer.com/' }}
+          OVERRIDE_URL: ${{ github.event.inputs.target_url }}
         run: |
           set +e
+          # Every 5 minutes: /robots.txt (a CDN hit on Vercel, so it costs no function CPU while the site is still there).
+          # Once an hour (minutes 00-04) and on manual runs: the rendered home page and its text.
+          if [ -n "$OVERRIDE_URL" ]; then export TARGET_URL="$OVERRIDE_URL" EXPECT_KEYWORD="Abdelrhman"
+          elif [ "$(date -u +%M)" -lt 5 ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then export TARGET_URL="https://theshaaer.com/" EXPECT_KEYWORD="Abdelrhman"
+          else export TARGET_URL="https://theshaaer.com/robots.txt" EXPECT_KEYWORD="User-agent"; fi
           ./scripts/check.sh | tee result.txt
           echo "failed=$([ ${PIPESTATUS[0]} -eq 0 ] && echo 0 || echo 1)" >> "$GITHUB_OUTPUT"
       - name: Open or close the incident issue
@@ -51,7 +56,7 @@ jobs:
       - name: Weekly keepalive (repository activity)
         if: github.event_name == 'schedule' && github.event.schedule == '*/5 * * * *'
         run: |
-          if [ "$(date -u +%u%H%M)" -lt 10005 ] 2>/dev/null; then :; fi
+          # (keepalive runs once a week, see below)
           if [ "$(date -u +%u)" = "1" ] && [ "$(date -u +%H)" = "03" ] && [ "$(date -u +%M)" -lt 10 ]; then
             git config user.name "uptime-keepalive"; git config user.email "uptime-keepalive@users.noreply.github.com"
             git commit --allow-empty -m "keepalive $(date -u +%F)" && git push
